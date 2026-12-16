@@ -1978,6 +1978,28 @@ Short name `ooperator`. Reconciled wherever it is created.
 | `status.image`, `.replicas`, `.readyReplicas` | The operator's Deployment on the leaf. `Ready` needs every replica ready on the image asked for. |
 | `status.message` | Why it is not `Ready`. When prerequisites are missing it names the CRDs and says nothing was installed; when pods are failing it carries the kubelet's reason; when the pull Secret is refused as a production credential (reason `ProductionCredential`) it names what makes it production. |
 
+## `AlertRouting` (separate CRD, cluster-scoped) — where one cluster's alerts are delivered
+
+Short name `alertroute`. Reconciled wherever it is created; how it fits:
+[`infrastructure/observability.md`](infrastructure/observability.md#alert-delivery)
+([operator#1216](https://github.com/oramasearch/orama-operator/issues/1216)).
+
+| Field | Meaning |
+|---|---|
+| `spec.clusterRef` | The `KubernetesCluster` whose alerts are routed, reached through its admin kubeconfig. Empty: the cluster the `AlertRouting` is on. Immutable. One `AlertRouting` per cluster: a newer one for the same cluster is `Failed` and writes nothing. |
+| `spec.clusterName` | Titles every notification, `[<clusterName>] FIRING <alertname>`, because Prometheus' labels are the same on every cluster. At most 63 characters. Default: `clusterRef`, or `local`. |
+| `spec.receivers[]` | 1 to 8, keyed by `name` (DNS label, at most 40). Each gets every alert of its `severities` (`critical`, `warning`, `info`; default `critical` and `warning`). Exactly one of `slack` (`urlSecretRef`, the incoming webhook URL, and an optional `channel` of at most 80 characters) and `webhook` (`urlSecretRef`, a URL that receives Alertmanager's JSON). |
+| `spec.receivers[].*.urlSecretRef` | `name`, `namespace` and `key` of a Secret on the cluster where the `AlertRouting` lives. The value is copied to the routed cluster as Secret `monitoring/alert-<receiver>`, key `url`. A copy to a managed cluster follows the production-credential rule ([below](#production-credentials-never-reach-a-nonprod-member)). |
+| `status.phase` | `Ready` (the `AlertmanagerConfig` `monitoring/orama-alert-routing`, the `PrometheusRule` `monitoring/orama-alert-routing-rules` and every receiver's Secret are written), `Pending` (the cluster is not `Ready`, or it lacks the monitoring CRDs; nothing is written) or `Failed`. |
+| `status.receivers` | How many receivers are written. The `Receivers` column. |
+| `status.message` | Why it is not `Ready`: the cluster or CRDs awaited, the Secret and key that are missing (never the URL), a production credential refused (reason `ProductionCredential`), another `AlertRouting` already routing the cluster (`AlreadyRouted`), or an object of the same name it did not write (`NotManaged`, left as it is). |
+| `status.conditions[Delivered]` | `True` with the receivers written, or `False` with the reason above. |
+
+Objects it writes carry `orama.cloud/alerting: "true"` (what the platform Alertmanager selects) and
+`orama.cloud/alert-routing: <name>`. On its own cluster the `AlertRouting` is also their controller.
+Deleting it removes them (finalizer `orama.cloud/alert-routing`). It is reconciled every 10 minutes,
+and when a receiver's Secret or the `KubernetesCluster` changes.
+
 ## `LakeSet` and `OramaCloudV1Set` (separate CRDs, cluster-scoped) — instances on managed clusters
 
 Short names `lset` and `ocv1set`. One shape for both; how it fits:
@@ -2035,6 +2057,12 @@ it or another `OramaOperator` names it for a cluster tagged `production`. The re
 pull, no release change), and it is looked at again every five minutes. Give the cluster its own
 Secret in `spec.imagePullSecretRef`, copied under the old name with `spec.imagePullSecretAs`. The
 sets count a production `OramaOperator`'s pull Secret as production too.
+**`AlertRouting` keeps it too** for the receiver Secrets it copies to a managed cluster
+([operator#1216](https://github.com/oramasearch/orama-operator/issues/1216)): a receiver Secret is
+production when an `AlertRouting` of a production cluster names it (an empty `clusterRef` is the
+managing cluster, which is production), and it is refused for a cluster of another purpose the same
+way. The refused `AlertRouting` is `Failed` with reason `ProductionCredential`; give each purpose its
+own receiver Secret.
 Nothing else copies a Secret from the
 managing cluster to a managed one: a `ClusterHelmRelease`'s
 `chart.credentialsSecretRef` and a `KubernetesClusterProvider`'s `credentialsSecretRef` are read on

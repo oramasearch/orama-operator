@@ -17,10 +17,11 @@ import (
 // Production credentials never reach a non-production cluster (orama-operator#787, #789; findings
 // the Lake pre-launch security review; orama-operator#832). A set copies
 // Secrets from the managing cluster into its members' namespaces, and an OramaOperator copies its
-// pull Secret to the cluster it installs onto, so the copy is where the boundary is kept. What is
-// production is read from the resources, never from a flag: the `purpose` tag of each
-// KubernetesCluster, the sets and OramaOperators that copy a Secret, the field of a migration that
-// names it, and a label on the Secret itself.
+// pull Secret to the cluster it installs onto, and an AlertRouting its receivers' URLs to the
+// cluster whose alerts it routes, so the copy is where the boundary is kept. What is production is
+// read from the resources, never from a flag: the `purpose` tag of each KubernetesCluster, the
+// sets, OramaOperators and AlertRoutings that copy a Secret, the field of a migration that names
+// it, and a label on the Secret itself.
 //
 // Nothing else copies a Secret from the managing cluster to a managed one: a ClusterHelmRelease's
 // chart credentials and a KubernetesCluster's cloud credentials are read on the managing cluster
@@ -41,9 +42,11 @@ const (
 type secretScope struct {
 	// purpose is the target cluster's `purpose` tag.
 	purpose string
-	// operator is set when the copy is an OramaOperator's pull Secret rather than a set's; it only
+	// operator is set when the copy goes to a cluster rather than into a set's member; it only
 	// changes the wording of a refusal.
 	operator bool
+	// remedy, when set, replaces the pull-Secret advice that ends an operator copy's refusal.
+	remedy string
 	// production maps namespace/name of every Secret production copies to what copies it, worded
 	// to follow the Secret's name ("is copied into production members by LakeSet lake-prod").
 	production map[string]string
@@ -74,7 +77,8 @@ func (s secretScope) refuse(ref oramav1alpha1.SetSecret, target string, source *
 			if s.purpose == "" {
 				target = "a cluster with no purpose tag"
 			}
-			return purposeRefusal("Secret %s %s, so it is a production credential and is never copied to %s: give this cluster its own pull Secret (imagePullSecretRef, copied under the old name with imagePullSecretAs)", key, by, target)
+			remedy := firstNonEmpty(s.remedy, "give this cluster its own pull Secret (imagePullSecretRef, copied under the old name with imagePullSecretAs)")
+			return purposeRefusal("Secret %s %s, so it is a production credential and is never copied to %s: %s", key, by, target, remedy)
 		}
 		return purposeRefusal("Secret %s %s, so it is a production credential and is never copied into a %s member: give this set its own Secret", key, by, purpose)
 	}
@@ -132,7 +136,8 @@ func operatorSecretScope(ctx context.Context, r client.Reader, clusterName strin
 
 // productionSecretSources lists every Secret (namespace/name) that production copies, with what
 // copies it, worded to follow the Secret's name: a production set's set, member or migration
-// Secret, and a production OramaOperator's pull Secret. A set is production when one of its
+// Secret, a production OramaOperator's pull Secret, and a production AlertRouting's receiver
+// Secrets. A set is production when one of its
 // members' clusters is tagged production; a set whose clusters cannot be read is taken at its last
 // reported purpose. An OramaOperator is production when its cluster is tagged production. A
 // LakeOrderSource's memberSecrets are copied into every Lake ordered from its set, so they are
@@ -234,6 +239,29 @@ func productionSecretSources(ctx context.Context, r client.Reader) (map[string]s
 		ref := operator.Spec.ImagePullSecretRef
 		if _, found := sources[ref.Namespace+"/"+ref.Name]; production && !found {
 			sources[ref.Namespace+"/"+ref.Name] = "is the pull Secret of production cluster " + operator.Spec.ClusterRef + " (OramaOperator " + operator.Name + ")"
+		}
+	}
+	// An alert receiver's URL routed from a production cluster (orama-operator#1216). An empty
+	// clusterRef is the managing cluster, which is production.
+	var routings oramav1alpha1.AlertRoutingList
+	if err := r.List(ctx, &routings); err != nil {
+		return nil, fmt.Errorf("list AlertRoutings to find production Secrets: %w", err)
+	}
+	sort.Slice(routings.Items, func(i, j int) bool { return routings.Items[i].Name < routings.Items[j].Name })
+	for index := range routings.Items {
+		routing := &routings.Items[index]
+		production, err := isProduction(&oramav1alpha1.ManagedSetSpec{Clusters: []oramav1alpha1.SetMember{{ClusterRef: routing.Spec.ClusterRef}}}, "")
+		if err != nil {
+			return nil, err
+		}
+		if !production {
+			continue
+		}
+		for _, receiver := range routing.Spec.Receivers {
+			ref := receiverURL(receiver)
+			if _, found := sources[ref.Namespace+"/"+ref.Name]; !found {
+				sources[ref.Namespace+"/"+ref.Name] = "is alert receiver " + receiver.Name + " of production cluster " + clusterLabel(routing.Spec.ClusterRef) + " (AlertRouting " + routing.Name + ")"
+			}
 		}
 	}
 	// A platform chart's pull Secret on a production-tier cluster (operator#15).
