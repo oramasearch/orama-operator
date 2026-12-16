@@ -1,0 +1,18 @@
+# An example, in the shape of a real deployment. The values are not Orama's: every name,
+# host and id is a placeholder. See README.md in this folder.
+#
+# Where this cluster's alerts go (docs/infrastructure/observability.md, "Alert delivery").
+# The Secret is on the managing cluster; its URL is copied to the cluster as monitoring/alert-slack.
+apiVersion: orama.cloud/v1alpha1
+kind: AlertRouting
+metadata:
+  name: example-production-us
+spec:
+  clusterRef: example-production-us
+  receivers:
+    - name: slack
+      slack:
+        urlSecretRef:
+          name: alert-slack
+          namespace: orama-system
+          key: url

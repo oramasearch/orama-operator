@@ -2069,8 +2069,9 @@ managing cluster to a managed one: a `ClusterHelmRelease`'s
 the managing cluster only, and a `KubernetesCluster`'s kubeconfig is written there.
 
 `TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes` checks the files in
-`config/clusters/sets/` and `config/clusters/<cluster>/operator.yaml`: no Secret source is named by
-sets or `OramaOperator`s of two purposes.
+`config/clusters/sets/`, `config/clusters/<cluster>/operator.yaml` and
+`config/clusters/<cluster>/alerting.yaml`: no Secret source is named by sets, `OramaOperator`s or
+`AlertRouting`s of two purposes.
 
 ## `LakeOrderSource` (separate CRD, cluster-scoped) — paid lake.example.com orders
 
