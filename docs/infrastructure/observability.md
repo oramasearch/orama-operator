@@ -4,7 +4,8 @@ How every cluster gets metrics, alerts and dashboards, with nothing outside our 
 nothing that is not permissively licensed
 ([operator#15](https://github.com/oramasearch/orama-operator/issues/15)).
 
-The operator has no observability kinds of its own today. Pixie, and the `ObservabilityProvider`,
+The operator's one observability kind is `AlertRouting`, which says where a cluster's alerts are
+delivered ([Alert delivery](#alert-delivery)). Pixie, and the `ObservabilityProvider`,
 `ObservabilityHub` and `ObservabilityAgent` kinds and the hub metrics federation built on it, were
 removed in [operator#1192](https://github.com/oramasearch/orama-operator/issues/1192) (see
 [Removed: Pixie and the observability kinds](#removed-pixie-and-the-observability-kinds)). What is
@@ -70,10 +71,10 @@ tarballs from its own chart repository (OCI, `spec.chart.credentialsSecretRef`).
 - **Prometheus** keeps 15 days or 45 GB on a 50 Gi volume, and selects PodMonitors and
   PrometheusRules in every namespace. kube-state-metrics, node-exporter and the kubelet cover every
   pod, node and volume.
-- **Alertmanager** evaluates every cluster's alerts. **No receiver is configured**: nothing in the
-  operator writes an `AlertmanagerConfig` since Pixie's removal, so alerts are visible in each
-  cluster's Alertmanager and Prometheus but are not delivered to Slack or a pager (see
-  [Alert delivery](#alert-delivery)).
+- **Alertmanager** evaluates every cluster's alerts and delivers them to the Slack or webhook
+  receivers the cluster's `AlertRouting` names (see [Alert delivery](#alert-delivery)). A cluster
+  without one sends every alert to the chart's `null` receiver: visible in its Alertmanager and
+  Prometheus, delivered nowhere.
 - **Perses** (read-only) shows every ConfigMap labelled `perses.dev/resource: "true"`.
 - **Rules** are kube-prometheus-stack's defaults, without those for what a managed control plane
   runs itself (etcd, the controller manager, the scheduler; Cilium replaces kube-proxy) and without
@@ -109,11 +110,65 @@ never a silent pass: `OramaEngineTargetsMissing` and `OramaControlDBTargetsMissi
 
 ### Alert delivery
 
-Until #1192, each cluster's `AlertmanagerConfig` (every alert of the cluster to its hub's Slack or
-webhook receivers) was written through `PixieVizier` or `PixieCloud`, and a hub on the managing
-cluster federated every cluster's metrics and paged when one went silent. Both went with Pixie.
-Delivering alerts again, and paging about a cluster that cannot page about itself, is for the
-observability design that replaces it.
+An `AlertRouting` (cluster-scoped, short name `alertroute`;
+[reference](../crd-reference.md#alertrouting)) says where one cluster's alerts go
+([operator#1216](https://github.com/oramasearch/orama-operator/issues/1216)). Its `clusterRef` names
+a `KubernetesCluster` this cluster manages, reached through the kubeconfig that cluster writes, as
+`OramaOperator` reaches it; an empty `clusterRef` is the cluster the `AlertRouting` is on. It works
+the same on every cluster, and a cluster has at most one: a second for the same cluster is `Failed`
+("cluster X already routed by Y") and writes nothing.
+
+On the cluster whose alerts it routes, in the `monitoring` namespace, it writes:
+
+| Object | What it is |
+|---|---|
+| `AlertmanagerConfig` `orama-alert-routing` | Labelled `orama.cloud/alerting: "true"`, which the platform Alertmanager selects in any namespace and applies to every namespace's alerts (`alertmanagerConfigMatcherStrategy: None`, the same values on every cluster). The root route goes to `none`, grouped by alert name and namespace (30 s wait, 5 m interval, repeated every 4 h); each receiver, by name, has a child route matching its severities (default `critical\|warning`) that continues to the next. A heartbeat receiver's route comes before them and matches `alertname="Watchdog"` alone ([below](#heartbeat-a-dead-mans-switch)). A Slack message is titled `[<clusterName>] FIRING <alertname>` and lists each alert's summary and namespace; the resolution is sent too. |
+| Secret `alert-<receiver>` | The receiver's URL under the single key `url`, copied from the `urlSecretRef` Secret on the cluster where the `AlertRouting` lives. |
+| `PrometheusRule` `orama-alert-routing-rules` | `AlertRoutingMissing` (warning, after 30 minutes): no Alertmanager is scraped (`alertmanager_config_hash`), or the one that is routes only to its default receiver (`alertmanager_receivers`, the receivers a route uses, is 1 without this routing and at least 3 with it). |
+
+Each object carries the label `orama.cloud/alert-routing: <name>`. An object of the same name without
+that label, or with another `AlertRouting`'s, is never overwritten: the `AlertRouting` is `Failed`
+("exists and is not managed by this AlertRouting") and nothing is written. On its own cluster the
+`AlertRouting` is also the objects' controller; an owner reference cannot point across clusters, so
+on a managed cluster the label alone says whose they are. Deleting the `AlertRouting` removes the
+three objects (finalizer `orama.cloud/alert-routing`), and Alertmanager falls back to `null`.
+
+A receiver Secret copied to a managed cluster follows the production-credential rule
+([crd-reference](../crd-reference.md#production-credentials-never-reach-a-nonprod-member)): a Secret a
+production cluster's `AlertRouting` names is never copied to a nonprod cluster, so each purpose names
+its own. A missing Secret or key makes the `AlertRouting` `Failed`, naming the Secret and key, never
+the URL. Without the monitoring CRDs it is `Pending` and writes nothing. It is reconciled again every
+10 minutes, so a target object deleted or edited by hand is put back.
+
+```sh
+kubectl get alertroute                                                     # phase and receivers per cluster
+kubectl -n monitoring get alertmanagerconfig orama-alert-routing -o yaml   # on the routed cluster
+kubectl -n monitoring get secret -l orama.cloud/alert-routing              # the receivers' URLs
+```
+
+#### Heartbeat: a dead man's switch
+
+A cluster cannot report its own death: when its Prometheus, its Alertmanager or the whole cluster is
+down, nothing in it is left to send the alert, and a routing that silently sends everything to
+`null` looks the same from outside as a quiet cluster. A `heartbeat` receiver turns that silence into
+a signal. kube-prometheus-stack's `Watchdog` alert (`vector(1)`, `severity: none`) always fires while
+Prometheus evaluates rules and Alertmanager delivers them; the heartbeat receiver posts it to a URL
+every `interval` (default `1m`), and a service outside the cluster raises the alarm when the posts
+stop for several intervals.
+
+The heartbeat route is first among the routing's child routes and matches `alertname="Watchdog"`
+alone, with `groupWait: 0s` and `groupInterval` and `repeatInterval` both set to the interval; it
+continues, and the receiver is a webhook that never sends a resolution. prometheus-operator places
+every `AlertmanagerConfig` route before the chart's own routes (one of which sends `Watchdog` to
+`null`), and with `alertmanagerConfigMatcherStrategy: None` it adds no `namespace` matcher, which
+`Watchdog` would fail because it carries no `namespace` label. The Slack and webhook receivers match
+on severity, so `Watchdog` never reaches them. The heartbeat URL is copied like any receiver's
+(Secret `monitoring/alert-<name>`, key `url`, under the production-credential rule). Give each cluster
+its own URL, so the service outside can tell the clusters apart.
+
+What the heartbeat proves is that the cluster's Prometheus and Alertmanager run and can reach the
+outside; it does not prove that the other receivers deliver. `AlertRoutingMissing` covers a routing
+Alertmanager has not loaded.
 
 ## Reaching the UIs
 

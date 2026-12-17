@@ -56,6 +56,7 @@ rules:
       - aksclusters
       - clusterhelmreleases
       - oramaoperators
+      - alertroutings
       - lakesets
       - lakeordersources
       - oramacloudv1sets
@@ -134,6 +135,8 @@ rules:
       - clusterhelmreleases/finalizers
       - oramaoperators/status
       - oramaoperators/finalizers
+      - alertroutings/status
+      - alertroutings/finalizers
       - lakesets/status
       - lakesets/finalizers
       - lakeordersources/status
@@ -332,10 +335,10 @@ rules:
     resourceNames: ["karpenter", "karpenter-dns"]
     verbs: ["create", "update", "patch", "delete"]
   # Monitoring (operator#15): the alert rules and scrape configuration of what the operator runs,
-  # for the platform's kube-prometheus-stack. The CRDs may be absent until the platform layer is
-  # installed; the reconcilers tolerate that.
+  # and each cluster's alert routing (AlertRouting), for the platform's kube-prometheus-stack. The
+  # CRDs may be absent until the platform layer is installed; the reconcilers tolerate that.
   - apiGroups: ["monitoring.coreos.com"]
-    resources: ["prometheusrules", "podmonitors"]
+    resources: ["prometheusrules", "podmonitors", "alertmanagerconfigs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -469,6 +469,15 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "OramaOperator")
 		os.Exit(1)
 	}
+	// Alert delivery (orama-operator#1216): one cluster's AlertmanagerConfig, here or on a managed
+	// cluster.
+	if err = (&controller.AlertRoutingReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "AlertRouting")
+		os.Exit(1)
+	}
 	// Sets (operator#391): Lake and OramaCloudV1 instances installed onto managed clusters from
 	// one template, with their versions and settings kept as described.
 	if err = (&controller.LakeSetReconciler{

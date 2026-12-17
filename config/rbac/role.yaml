@@ -243,6 +243,19 @@ rules:
   - update
   - watch
 - apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - alertmanagerconfigs
+  - prometheusrules
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - networking.k8s.io
   resources:
   - ingressclasses
@@ -278,6 +291,7 @@ rules:
   - orama.cloud
   resources:
   - aksclusters
+  - alertroutings
   - backups
   - backupschedules
   - clerkapplications
@@ -334,6 +348,7 @@ rules:
   - orama.cloud
   resources:
   - aksclusters/finalizers
+  - alertroutings/finalizers
   - backups/finalizers
   - clerkapplications/finalizers
   - cloudflarednsrecords/finalizers
@@ -368,6 +383,7 @@ rules:
   - orama.cloud
   resources:
   - aksclusters/status
+  - alertroutings/status
   - backups/status
   - backupschedules/status
   - clerkapplications/status

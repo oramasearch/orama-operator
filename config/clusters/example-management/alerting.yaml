@@ -1,0 +1,29 @@
+# An example, in the shape of a real deployment. The values are not Orama's: every name,
+# host and id is a placeholder. See README.md in this folder.
+#
+# Where the management cluster's own alerts go (docs/infrastructure/observability.md, "Alert
+# delivery"). This folder holds only this file: the management cluster is installed from
+# helmfile.yaml and has no KubernetesCluster, so the AlertRouting names no clusterRef and routes
+# the cluster it is applied to. It is production, so it may name the production Slack Secret.
+# The heartbeat receiver posts the always-firing Watchdog alert to a service outside the cluster
+# every minute; each cluster names its own heartbeat URL, so that service tells the clusters apart.
+apiVersion: orama.cloud/v1alpha1
+kind: AlertRouting
+metadata:
+  name: example-management
+spec:
+  # Titles its notifications; without it they would read [local].
+  clusterName: example-management
+  receivers:
+    - name: slack
+      slack:
+        urlSecretRef:
+          name: alert-slack
+          namespace: orama-system
+          key: url
+    - name: heartbeat
+      heartbeat:
+        urlSecretRef:
+          name: alert-heartbeat-management
+          namespace: orama-system
+          key: url

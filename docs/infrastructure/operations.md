@@ -70,8 +70,10 @@ Every one of them has a `Message` that says, in the words of whatever refused, w
    (`orama-<purpose>-cluster-NN`), `region`, and the `purpose` tag (`nonprod` or `production`).
    **The `purpose` tag is required in practice**: a set refuses a cluster without one.
    Use `deletionPolicy: Retain` for production, so deleting the resource never deletes the cluster.
-3. **Edit `platform.yaml` and `operator.yaml`**: every `clusterRef`, and each resource's name
-   prefix. The `OramaOperator`'s `version` is the version the other clusters run.
+3. **Edit `platform.yaml`, `operator.yaml` and `alerting.yaml`**: every `clusterRef`, and each
+   resource's name prefix. The `OramaOperator`'s `version` is the version the other clusters run.
+   The `AlertRouting` names the receivers the cluster's alerts go to; a nonprod cluster names its
+   own receiver Secret ([alert delivery](observability.md#alert-delivery)).
 4. **Apply the whole folder at once.** Nothing has to be sequenced by hand:
 
    ```sh

@@ -233,10 +233,15 @@ func TestAMigrationsProd1CredentialsReachAProductionMember(t *testing.T) {
 }
 
 // TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes is the static form of the rule over
-// the files in config/clusters/sets and config/clusters/<cluster>/operator.yaml: every Secret
-// source is listed per set and the prod and nonprod sets are disjoint (orama-operator#789,
-// and orama-operator#832 for the OramaOperators' pull Secrets). A set's purpose is its clusters'
-// purpose tag, read from config/clusters/<cluster>/cluster.yaml; an OramaOperator's is its cluster's.
+// the files in config/clusters/sets and config/clusters/<cluster>/operator.yaml and alerting.yaml:
+// every Secret source is listed per set and the prod and nonprod sets are disjoint
+// (orama-operator#789, orama-operator#832 for the OramaOperators' pull Secrets, and
+// orama-operator#1216 for the AlertRoutings' receiver Secrets). A set's purpose is its clusters'
+// purpose tag, read from config/clusters/<cluster>/cluster.yaml; an OramaOperator's or an
+// AlertRouting's is its cluster's. An AlertRouting without a clusterRef routes the cluster it is
+// applied to, the management cluster, which has no KubernetesCluster: it counts as production, as
+// the reconciler counts it, because the management cluster holds production's credentials and the
+// rule only keeps a production Secret from reaching nonprod.
 func TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes(t *testing.T) {
 	root := clustersDir()
 	purposeOf := map[string]string{}
@@ -316,6 +321,34 @@ func TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes(t *testing.T) 
 		}
 		usedBy[key][purpose] = append(usedBy[key][purpose], filepath.Join(filepath.Base(filepath.Dir(file)), "operator.yaml"))
 	}
+	alertingFiles, err := filepath.Glob(filepath.Join(root, "*", "alerting.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range alertingFiles {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var routing oramav1alpha1.AlertRouting
+		if err := yaml.Unmarshal(raw, &routing); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		purpose := productionPurpose // the management cluster's own routing
+		if routing.Spec.ClusterRef != "" {
+			if purpose = purposeOf[routing.Spec.ClusterRef]; purpose == "" {
+				t.Fatalf("%s: cluster %s has no cluster file with a purpose tag", file, routing.Spec.ClusterRef)
+			}
+		}
+		for _, receiver := range routing.Spec.Receivers {
+			ref := receiverURL(receiver)
+			key := ref.Namespace + "/" + ref.Name
+			if usedBy[key] == nil {
+				usedBy[key] = map[string][]string{}
+			}
+			usedBy[key][purpose] = append(usedBy[key][purpose], filepath.Join(filepath.Base(filepath.Dir(file)), "alerting.yaml"))
+		}
+	}
 	var crossing []string
 	for source, purposes := range usedBy {
 		if len(purposes) > 1 {
@@ -324,7 +357,7 @@ func TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes(t *testing.T) 
 	}
 	sort.Strings(crossing)
 	if len(crossing) > 0 {
-		t.Fatalf("Secrets copied by sets or OramaOperators of more than one purpose; nonprod gets its own:\n  %s", strings.Join(crossing, "\n  "))
+		t.Fatalf("Secrets copied by sets, OramaOperators or AlertRoutings of more than one purpose; nonprod gets its own:\n  %s", strings.Join(crossing, "\n  "))
 	}
 }
 
