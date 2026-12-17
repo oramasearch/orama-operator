@@ -12,6 +12,7 @@ them to its management cluster.
 | `<cluster>/platform.yaml` | The `ClusterHelmRelease`s that install the platform charts on it. They must match [`helmfile.yaml`](../../helmfile.yaml), which installs the management cluster |
 | `<cluster>/operator.yaml` | The `OramaOperator`: the operator version the cluster runs |
 | `<cluster>/alerting.yaml` | The `AlertRouting`: the receivers the cluster's alerts are delivered to. Every cluster has one; the nonprod cluster names its own receiver Secret, and each cluster its own heartbeat URL |
+| `example-management/alerting.yaml` | The management cluster's own `AlertRouting`, with no `clusterRef`. The folder holds only this file: the management cluster is installed from `helmfile.yaml` and has no `KubernetesCluster` |
 | `sets/lake-nonprod.yaml` | A `LakeSet` of nonprod environments (dev, testing, staging) on the nonprod cluster |
 | `sets/lake-prod.yaml` | A `LakeSet` of production Lakes, one per region, with restore rehearsals |
 | `status/status-page.yaml` | A public status page and the bucket it is served from |

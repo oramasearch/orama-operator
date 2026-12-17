@@ -238,7 +238,10 @@ func TestAMigrationsProd1CredentialsReachAProductionMember(t *testing.T) {
 // (orama-operator#789, orama-operator#832 for the OramaOperators' pull Secrets, and
 // orama-operator#1216 for the AlertRoutings' receiver Secrets). A set's purpose is its clusters'
 // purpose tag, read from config/clusters/<cluster>/cluster.yaml; an OramaOperator's or an
-// AlertRouting's is its cluster's.
+// AlertRouting's is its cluster's. An AlertRouting without a clusterRef routes the cluster it is
+// applied to, the management cluster, which has no KubernetesCluster: it counts as production, as
+// the reconciler counts it, because the management cluster holds production's credentials and the
+// rule only keeps a production Secret from reaching nonprod.
 func TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes(t *testing.T) {
 	root := clustersDir()
 	purposeOf := map[string]string{}
@@ -331,9 +334,11 @@ func TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes(t *testing.T) 
 		if err := yaml.Unmarshal(raw, &routing); err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
-		purpose := purposeOf[routing.Spec.ClusterRef]
-		if purpose == "" {
-			t.Fatalf("%s: cluster %s has no cluster file with a purpose tag", file, routing.Spec.ClusterRef)
+		purpose := productionPurpose // the management cluster's own routing
+		if routing.Spec.ClusterRef != "" {
+			if purpose = purposeOf[routing.Spec.ClusterRef]; purpose == "" {
+				t.Fatalf("%s: cluster %s has no cluster file with a purpose tag", file, routing.Spec.ClusterRef)
+			}
 		}
 		for _, receiver := range routing.Spec.Receivers {
 			ref := receiverURL(receiver)

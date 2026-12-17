@@ -2072,7 +2072,8 @@ the managing cluster only, and a `KubernetesCluster`'s kubeconfig is written the
 `TestCommittedSetsAndOperatorsNeverShareASecretAcrossPurposes` checks the files in
 `config/clusters/sets/`, `config/clusters/<cluster>/operator.yaml` and
 `config/clusters/<cluster>/alerting.yaml`: no Secret source is named by sets, `OramaOperator`s or
-`AlertRouting`s of two purposes.
+`AlertRouting`s of two purposes. An `AlertRouting` without a `clusterRef`, the management cluster's
+own (`config/clusters/<management>/alerting.yaml`, alone in its folder), counts as production.
 
 ## `LakeOrderSource` (separate CRD, cluster-scoped) — paid lake.example.com orders
 
