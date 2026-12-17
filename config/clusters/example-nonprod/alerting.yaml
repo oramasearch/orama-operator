@@ -4,6 +4,8 @@
 # Where this cluster's alerts go (docs/infrastructure/observability.md, "Alert delivery").
 # A nonprod cluster names its own Secret: one a production cluster's AlertRouting names is never
 # copied to it (docs/crd-reference.md, "Production credentials never reach a nonprod member").
+# The heartbeat receiver posts the always-firing Watchdog alert to a service outside the cluster
+# every minute; each cluster names its own heartbeat URL, so that service tells the clusters apart.
 apiVersion: orama.cloud/v1alpha1
 kind: AlertRouting
 metadata:
@@ -15,5 +17,11 @@ spec:
       slack:
         urlSecretRef:
           name: alert-slack-nonprod
+          namespace: orama-system
+          key: url
+    - name: heartbeat
+      heartbeat:
+        urlSecretRef:
+          name: alert-heartbeat-nonprod
           namespace: orama-system
           key: url

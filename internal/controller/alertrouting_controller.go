@@ -60,6 +60,12 @@ const (
 	alertRoutingResync = 10 * time.Minute
 	// alertRoutingPoll looks again for a cluster or monitoring CRDs that are not there yet.
 	alertRoutingPoll = time.Minute
+
+	// watchdogAlert is kube-prometheus-stack's always-firing alert, which a heartbeat receiver gets.
+	watchdogAlert = "Watchdog"
+	// heartbeatDefaultInterval is a heartbeat receiver's interval when it names none (the CRD's
+	// default too).
+	heartbeatDefaultInterval = "1m"
 )
 
 // AlertRoutingReconciler writes each AlertRouting's alert routing onto its cluster.
@@ -206,6 +212,9 @@ func receiverURL(receiver oramav1alpha1.AlertReceiver) oramav1alpha1.SecretKeyRe
 	if receiver.Webhook != nil {
 		return receiver.Webhook.URLSecretRef
 	}
+	if receiver.Heartbeat != nil {
+		return receiver.Heartbeat.URLSecretRef
+	}
 	return oramav1alpha1.SecretKeyReference{}
 }
 
@@ -266,11 +275,14 @@ func (r *AlertRoutingReconciler) receiverSecrets(ctx context.Context, routing *o
 
 // alertmanagerConfigObject routes every alert of the cluster whose severity a receiver takes to
 // that receiver, titled with the cluster's name (Prometheus' labels are the same on every cluster).
-// Each receiver's URL is the `url` key of its Secret alert-<name> in the same namespace.
+// A heartbeat receiver gets the always-firing Watchdog alert alone, re-sent every interval; its
+// routes come first, so no other route can keep Watchdog from it. Each receiver's URL is the `url`
+// key of its Secret alert-<name> in the same namespace.
 func alertmanagerConfigObject(namespace, clusterName string, receivers []oramav1alpha1.AlertReceiver) *unstructured.Unstructured {
 	sorted := append([]oramav1alpha1.AlertReceiver(nil), receivers...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	configs := []any{map[string]any{"name": "none"}}
+	heartbeats := make([]any, 0, len(sorted))
 	children := make([]any, 0, len(sorted))
 	title := fmt.Sprintf(`[%s] {{ .Status | toUpper }} {{ .CommonLabels.alertname }}`, clusterName)
 	for _, receiver := range sorted {
@@ -286,6 +298,20 @@ func alertmanagerConfigObject(namespace, clusterName string, receivers []oramav1
 			config["slackConfigs"] = []any{slack}
 		case receiver.Webhook != nil:
 			config["webhookConfigs"] = []any{map[string]any{"urlSecret": url, "sendResolved": true}}
+		case receiver.Heartbeat != nil:
+			// Watchdog never resolves while alerting works, so only firing is sent.
+			config["webhookConfigs"] = []any{map[string]any{"urlSecret": url, "sendResolved": false}}
+			configs = append(configs, config)
+			interval := firstNonEmpty(receiver.Heartbeat.Interval, heartbeatDefaultInterval)
+			heartbeats = append(heartbeats, map[string]any{
+				"receiver":       receiver.Name,
+				"matchers":       []any{map[string]any{"name": "alertname", "matchType": "=", "value": watchdogAlert}},
+				"groupWait":      "0s",
+				"groupInterval":  interval,
+				"repeatInterval": interval,
+				"continue":       true,
+			})
+			continue
 		}
 		configs = append(configs, config)
 		severities := receiver.Severities
@@ -309,7 +335,7 @@ func alertmanagerConfigObject(namespace, clusterName string, receivers []oramav1
 			"groupWait":      "30s",
 			"groupInterval":  "5m",
 			"repeatInterval": "4h",
-			"routes":         children,
+			"routes":         append(heartbeats, children...),
 		},
 		"receivers": configs,
 	}

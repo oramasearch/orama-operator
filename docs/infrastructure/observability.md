@@ -122,7 +122,7 @@ On the cluster whose alerts it routes, in the `monitoring` namespace, it writes:
 
 | Object | What it is |
 |---|---|
-| `AlertmanagerConfig` `orama-alert-routing` | Labelled `orama.cloud/alerting: "true"`, which the platform Alertmanager selects in any namespace and applies to every namespace's alerts (`alertmanagerConfigMatcherStrategy: None`, the same values on every cluster). The root route goes to `none`, grouped by alert name and namespace (30 s wait, 5 m interval, repeated every 4 h); each receiver, by name, has a child route matching its severities (default `critical\|warning`) that continues to the next. A Slack message is titled `[<clusterName>] FIRING <alertname>` and lists each alert's summary and namespace; the resolution is sent too. |
+| `AlertmanagerConfig` `orama-alert-routing` | Labelled `orama.cloud/alerting: "true"`, which the platform Alertmanager selects in any namespace and applies to every namespace's alerts (`alertmanagerConfigMatcherStrategy: None`, the same values on every cluster). The root route goes to `none`, grouped by alert name and namespace (30 s wait, 5 m interval, repeated every 4 h); each receiver, by name, has a child route matching its severities (default `critical\|warning`) that continues to the next. A heartbeat receiver's route comes before them and matches `alertname="Watchdog"` alone ([below](#heartbeat-a-dead-mans-switch)). A Slack message is titled `[<clusterName>] FIRING <alertname>` and lists each alert's summary and namespace; the resolution is sent too. |
 | Secret `alert-<receiver>` | The receiver's URL under the single key `url`, copied from the `urlSecretRef` Secret on the cluster where the `AlertRouting` lives. |
 | `PrometheusRule` `orama-alert-routing-rules` | `AlertRoutingMissing` (warning, after 30 minutes): no Alertmanager is scraped (`alertmanager_config_hash`), or the one that is routes only to its default receiver (`alertmanager_receivers`, the receivers a route uses, is 1 without this routing and at least 3 with it). |
 
@@ -146,8 +146,29 @@ kubectl -n monitoring get alertmanagerconfig orama-alert-routing -o yaml   # on 
 kubectl -n monitoring get secret -l orama.cloud/alert-routing              # the receivers' URLs
 ```
 
-Not covered: a cluster that is down entirely cannot page about itself. Routing the default
-`Watchdog` alert to a heartbeat service outside the cluster is a follow-up.
+#### Heartbeat: a dead man's switch
+
+A cluster cannot report its own death: when its Prometheus, its Alertmanager or the whole cluster is
+down, nothing in it is left to send the alert, and a routing that silently sends everything to
+`null` looks the same from outside as a quiet cluster. A `heartbeat` receiver turns that silence into
+a signal. kube-prometheus-stack's `Watchdog` alert (`vector(1)`, `severity: none`) always fires while
+Prometheus evaluates rules and Alertmanager delivers them; the heartbeat receiver posts it to a URL
+every `interval` (default `1m`), and a service outside the cluster raises the alarm when the posts
+stop for several intervals.
+
+The heartbeat route is first among the routing's child routes and matches `alertname="Watchdog"`
+alone, with `groupWait: 0s` and `groupInterval` and `repeatInterval` both set to the interval; it
+continues, and the receiver is a webhook that never sends a resolution. prometheus-operator places
+every `AlertmanagerConfig` route before the chart's own routes (one of which sends `Watchdog` to
+`null`), and with `alertmanagerConfigMatcherStrategy: None` it adds no `namespace` matcher, which
+`Watchdog` would fail because it carries no `namespace` label. The Slack and webhook receivers match
+on severity, so `Watchdog` never reaches them. The heartbeat URL is copied like any receiver's
+(Secret `monitoring/alert-<name>`, key `url`, under the production-credential rule). Give each cluster
+its own URL, so the service outside can tell the clusters apart.
+
+What the heartbeat proves is that the cluster's Prometheus and Alertmanager run and can reach the
+outside; it does not prove that the other receivers deliver. `AlertRoutingMissing` covers a routing
+Alertmanager has not loaded.
 
 ## Reaching the UIs
 

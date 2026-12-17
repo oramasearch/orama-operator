@@ -2145,7 +2145,7 @@ monitoring:
 | Reconciler | Creates | Maps to prod |
 |---|---|---|
 | `OramaCloudV1` monitoring step | `PodMonitor <stack>-engine` (:8080 `/metrics`), `PodMonitor <stack>-controldb` (:9187), `PrometheusRule <stack>-alerts`, `ConfigMap <stack>-dashboards` (Perses project, overview, one dashboard per component); two scrape allowances in the stack's `NetworkSandbox` | Grafana Cloud dashboards and alerts on Prod 1 |
-| `AlertRoutingReconciler` ([#1216](https://github.com/oramasearch/orama-operator/issues/1216)) | On the cluster it routes (this one, or a managed cluster through its `KubernetesCluster`'s kubeconfig), in `monitoring`: `AlertmanagerConfig orama-alert-routing`, `PrometheusRule orama-alert-routing-rules` (`AlertRoutingMissing`) and one `Secret alert-<receiver>` per receiver, copied from this cluster under the production-credential rule; all removed by its finalizer ([alert delivery](infrastructure/observability.md#alert-delivery)) | Alert delivery to Slack or a pager |
+| `AlertRoutingReconciler` ([#1216](https://github.com/oramasearch/orama-operator/issues/1216)) | On the cluster it routes (this one, or a managed cluster through its `KubernetesCluster`'s kubeconfig), in `monitoring`: `AlertmanagerConfig orama-alert-routing`, `PrometheusRule orama-alert-routing-rules` (`AlertRoutingMissing`) and one `Secret alert-<receiver>` per receiver, copied from this cluster under the production-credential rule; all removed by its finalizer ([alert delivery](infrastructure/observability.md#alert-delivery)) | Alert delivery to Slack or a pager, and a heartbeat to an external dead man's switch |
 
 The platform layer (kube-prometheus-stack, Perses) is in `helmfile.yaml` and every
 `config/clusters/*/platform.yaml`.

@@ -392,3 +392,129 @@ func childSlackTitle(t *testing.T, config *unstructured.Unstructured) string {
 	title, _ := receiver["slackConfigs"].([]any)[0].(map[string]any)["title"].(string)
 	return title
 }
+
+// heartbeatRouting is slackRouting with a heartbeat receiver named "watchdog" beside "ops". The
+// name sorts after "ops", so the heartbeat route coming first is the rendering's doing.
+func heartbeatRouting(interval string) *oramav1alpha1.AlertRouting {
+	routing := slackRouting("local", "")
+	routing.Spec.Receivers = append(routing.Spec.Receivers, oramav1alpha1.AlertReceiver{
+		Name: "watchdog",
+		Heartbeat: &oramav1alpha1.HeartbeatAlertReceiver{
+			URLSecretRef: oramav1alpha1.SecretKeyReference{Name: "alert-slack", Namespace: "orama-system", Key: "url"},
+			Interval:     interval,
+		},
+	})
+	return routing
+}
+
+// heartbeatRoute checks the heartbeat receiver's route and webhook and returns the route.
+func heartbeatRoute(t *testing.T, c client.Client, wantInterval string) map[string]any {
+	t.Helper()
+	config := routingConfig(t, c)
+	route, receiver := childRoute(t, config, "watchdog")
+	matchers := route["matchers"].([]any)
+	if len(matchers) != 1 {
+		t.Fatalf("heartbeat matchers %v, want alertname alone", matchers)
+	}
+	if matcher := matchers[0].(map[string]any); matcher["name"] != "alertname" || matcher["matchType"] != "=" || matcher["value"] != "Watchdog" {
+		t.Errorf("heartbeat matcher %v, want alertname=\"Watchdog\"", matcher)
+	}
+	if route["groupWait"] != "0s" || route["groupInterval"] != wantInterval || route["repeatInterval"] != wantInterval {
+		t.Errorf("heartbeat route %v, want groupWait 0s and groupInterval and repeatInterval %s", route, wantInterval)
+	}
+	if route["continue"] != true {
+		t.Error("the heartbeat route does not continue, so Watchdog would stop there")
+	}
+	webhooks, _ := receiver["webhookConfigs"].([]any)
+	if len(webhooks) != 1 || receiver["slackConfigs"] != nil {
+		t.Fatalf("heartbeat receiver %v, want one webhook config alone", receiver)
+	}
+	webhook := webhooks[0].(map[string]any)
+	if webhook["sendResolved"] != false {
+		t.Errorf("heartbeat webhook %v sends resolutions", webhook)
+	}
+	if urlSecret := webhook["urlSecret"].(map[string]any); urlSecret["name"] != "alert-watchdog" || urlSecret["key"] != alertRouteSecretKey {
+		t.Errorf("urlSecret %v, want Secret alert-watchdog key url", urlSecret)
+	}
+	return route
+}
+
+func TestAlertRoutingWritesAHeartbeatReceiverFirst(t *testing.T) {
+	c := alertRoutingCluster(t, true, heartbeatRouting(""), slackSecret())
+	r := &AlertRoutingReconciler{Client: c, Scheme: c.Scheme()}
+	routing := reconcileRouting(t, r, "local")
+	if routing.Status.Phase != alertRoutingPhaseReady || routing.Status.Receivers != 2 {
+		t.Fatalf("status %+v, want Ready with 2 receivers", routing.Status)
+	}
+	heartbeatRoute(t, c, heartbeatDefaultInterval)
+
+	config := routingConfig(t, c)
+	routes, _, _ := unstructured.NestedSlice(config.Object, "spec", "route", "routes")
+	if len(routes) != 2 || routes[0].(map[string]any)["receiver"] != "watchdog" {
+		t.Errorf("routes %v, want the heartbeat route first", routes)
+	}
+	// The Slack route still takes severities alone, so Watchdog (severity none) never reaches it.
+	slack, _ := childRoute(t, config, "ops")
+	if value := severityMatcher(t, slack); value != "critical|warning" {
+		t.Errorf("Slack severity matcher %q", value)
+	}
+
+	var copied corev1.Secret
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: platformMonitoringNamespace, Name: "alert-watchdog"}, &copied); err != nil {
+		t.Fatalf("the heartbeat URL is not copied: %v", err)
+	}
+	if string(copied.Data[alertRouteSecretKey]) != testSlackURL || len(copied.Data) != 1 {
+		t.Errorf("the copied heartbeat Secret holds %d keys, want the URL under %s alone", len(copied.Data), alertRouteSecretKey)
+	}
+}
+
+func TestAHeartbeatReceiversIntervalSetsBothIntervals(t *testing.T) {
+	c := alertRoutingCluster(t, true, heartbeatRouting("30s"), slackSecret())
+	r := &AlertRoutingReconciler{Client: c, Scheme: c.Scheme()}
+	reconcileRouting(t, r, "local")
+	heartbeatRoute(t, c, "30s")
+}
+
+// The API server refuses a receiver that is not exactly one kind, a heartbeat receiver with
+// severities, and an interval outside the pattern; it defaults the interval to 1m.
+func TestAlertReceiverValidationEnvtest(t *testing.T) {
+	kube := startLakeEnvtest(t)
+	ctx := context.Background()
+	url := oramav1alpha1.SecretKeyReference{Name: "alert-heartbeat", Namespace: "orama-system", Key: "url"}
+	routing := func(name string, receiver oramav1alpha1.AlertReceiver) *oramav1alpha1.AlertRouting {
+		receiver.Name = "heartbeat"
+		return &oramav1alpha1.AlertRouting{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       oramav1alpha1.AlertRoutingSpec{Receivers: []oramav1alpha1.AlertReceiver{receiver}},
+		}
+	}
+	for _, tc := range []struct {
+		name, want string
+		receiver   oramav1alpha1.AlertReceiver
+	}{
+		{"slack-and-heartbeat", "a receiver is exactly one of slack, webhook and heartbeat", oramav1alpha1.AlertReceiver{
+			Slack:     &oramav1alpha1.SlackAlertReceiver{URLSecretRef: url},
+			Heartbeat: &oramav1alpha1.HeartbeatAlertReceiver{URLSecretRef: url},
+		}},
+		{"none", "a receiver is exactly one of slack, webhook and heartbeat", oramav1alpha1.AlertReceiver{}},
+		{"heartbeat-severities", "a heartbeat receiver takes no severities", oramav1alpha1.AlertReceiver{
+			Severities: []string{"critical"},
+			Heartbeat:  &oramav1alpha1.HeartbeatAlertReceiver{URLSecretRef: url},
+		}},
+		{"heartbeat-hours", "interval", oramav1alpha1.AlertReceiver{
+			Heartbeat: &oramav1alpha1.HeartbeatAlertReceiver{URLSecretRef: url, Interval: "1h"},
+		}},
+	} {
+		if err := kube.Create(ctx, routing(tc.name, tc.receiver)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", tc.name, err, tc.want)
+		}
+	}
+
+	valid := routing("heartbeat", oramav1alpha1.AlertReceiver{Heartbeat: &oramav1alpha1.HeartbeatAlertReceiver{URLSecretRef: url}})
+	if err := kube.Create(ctx, valid); err != nil {
+		t.Fatalf("a heartbeat receiver was refused: %v", err)
+	}
+	if interval := valid.Spec.Receivers[0].Heartbeat.Interval; interval != heartbeatDefaultInterval {
+		t.Errorf("interval defaulted to %q, want %s", interval, heartbeatDefaultInterval)
+	}
+}
